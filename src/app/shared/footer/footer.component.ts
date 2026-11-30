@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
 import { AuthService } from '../../services/auth/auth.service';
 import { PackagesService } from '../../services/packages/packages.service';
-import { map, of, switchMap } from 'rxjs';
+import { distinctUntilChanged, map, of, switchMap } from 'rxjs';
 import { InvoicesService } from '../../services/invoices/invoices.service';
 import { HasRoleDirective } from '../directives/has-role.directive';
 
@@ -24,14 +24,18 @@ export class FooterComponent {
   // Controla se o botão Admin/Portaria aparece no rodapé
   isStaff$ = this.authService.isStaff$;
 
-// Contador vermelho de encomendas aguardando retirada
+  // Contador vermelho de encomendas aguardando retirada
   pendingPackagesCount$ = this.authService.currentUser$.pipe(
+    distinctUntilChanged(
+      (prev, curr) =>
+        prev?.houseNumber === curr?.houseNumber && prev?.status === curr?.status
+    ),
     switchMap((user) =>
       user?.status === 'approved' && user.houseNumber
-        ? this.packagesService.getPackagesByHouse$(user.houseNumber)
+        ? this.packagesService.getSharedPendingByHouse$(user.houseNumber)
         : of([])
     ),
-    map((pkgs) => pkgs.filter((p) => p.status === 'aguardando').length)
+    map((pkgs) => pkgs.length)
   );
 
   // Contador de boletos em aberto da unidade

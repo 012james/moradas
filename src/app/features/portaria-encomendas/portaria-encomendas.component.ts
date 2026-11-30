@@ -22,6 +22,8 @@ export class PortariaEncomendasComponent implements OnInit, OnDestroy {
   private authService = inject(AuthService);
   private notificationService = inject(NotificationService);
   private sub?: Subscription;
+  private houseLookupTimer?: ReturnType<typeof setTimeout>;
+  private residentsCache = new Map<number, UserProfile[]>();
 
   carriers: CarrierType[] = ['Mercado Livre', 'Shopee', 'Amazon', 'Correios', 'Outros'];
 
@@ -58,6 +60,7 @@ export class PortariaEncomendasComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
+    clearTimeout(this.houseLookupTimer);
   }
 
   get filteredPackages(): PackageItem[] {
@@ -72,19 +75,36 @@ export class PortariaEncomendasComponent implements OnInit, OnDestroy {
   }
 
   // Busca automaticamente os moradores da casa digitada para agilizar o balcão
-  async onHouseNumberChange(): Promise<void> {
-    if (!this.houseNumber || this.houseNumber < 1 || this.houseNumber > 606) {
+  onHouseNumberChange(): void {
+    clearTimeout(this.houseLookupTimer);
+
+    const house = Number(this.houseNumber);
+    if (!house || house < 1 || house > 606) {
       this.houseResidents = [];
       return;
     }
 
-    this.houseResidents = await this.notificationService.getApprovedResidentsByHouse(
-      this.houseNumber
-    );
+    // Se essa casa já foi consultada neste turno, usa o cache sem gastar leitura
+    if (this.residentsCache.has(house)) {
+      this.applyHouseResidents(this.residentsCache.get(house)!);
+      return;
+    }
 
-    // Se houver apenas 1 morador e o campo destinatário estiver vazio, pré-preenche
+    // Aguarda 400ms após o porteiro terminar de digitar os dígitos da casa
+    this.houseLookupTimer = setTimeout(async () => {
+      const residents = await this.notificationService.getApprovedResidentsByHouse(house);
+      this.residentsCache.set(house, residents);
+
+      if (Number(this.houseNumber) === house) {
+        this.applyHouseResidents(residents);
+      }
+    }, 400);
+  }
+
+  private applyHouseResidents(residents: UserProfile[]): void {
+    this.houseResidents = residents;
     if (this.houseResidents.length === 1 && !this.recipientName.trim()) {
-      this.recipientName = this.houseResidents[0]['name'] as unknown as string;
+      this.recipientName = (this.houseResidents[0]['name'] as unknown as string) || '';
     }
   }
 

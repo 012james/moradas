@@ -5,7 +5,7 @@ import { RouterModule } from '@angular/router';
 import { FirebaseApp } from '@angular/fire/app';
 import { getFirestore, collection, onSnapshot } from '@angular/fire/firestore';
 import { Subscription, of } from 'rxjs';
-import { map, switchMap } from 'rxjs/operators';
+import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 import { AuthService } from '../../services/auth/auth.service';
 import { NotificationService } from '../../services/notification/notification.service';
 import { PackagesService } from '../../services/packages/packages.service';
@@ -50,12 +50,16 @@ export class AtasListComponent implements OnInit, OnDestroy {
   user$ = this.authService.currentUser$;
 
   pendingPackagesCount$ = this.authService.currentUser$.pipe(
+    distinctUntilChanged(
+      (prev, curr) =>
+        prev?.houseNumber === curr?.houseNumber && prev?.status === curr?.status
+    ),
     switchMap((user) =>
       user?.status === 'approved' && user.houseNumber
-        ? this.packagesService.getPackagesByHouse$(user.houseNumber)
+        ? this.packagesService.getSharedPendingByHouse$(user.houseNumber)
         : of([])
     ),
-    map((pkgs) => pkgs.filter((p) => p.status === 'aguardando').length)
+    map((pkgs) => pkgs.length)
   );
 
   private allOpenAtas: AssemblyItem[] = [];

@@ -14,7 +14,7 @@ import {
   Timestamp,
   onSnapshot
 } from '@angular/fire/firestore';
-import { Observable } from 'rxjs';
+import { Observable, shareReplay } from 'rxjs';
 import { CarrierType, PackageItem } from '../../shared/models/package.model';
 
 @Injectable({
@@ -24,6 +24,7 @@ export class PackagesService {
   private app = inject(FirebaseApp);
   private ngZone = inject(NgZone);
   private db = getFirestore(this.app);
+  private housePendingStreams = new Map<number, Observable<PackageItem[]>>();
 
   private generatePin(): string {
     return Math.floor(1000 + Math.random() * 9000).toString();
@@ -39,11 +40,8 @@ export class PackagesService {
     operator: UserProfile
   ): Promise<PackageItem> {
     const packagesRef = collection(this.db, 'packages');
-    const oneYearFromNow = new Date();
-    oneYearFromNow.setFullYear(oneYearFromNow.getFullYear() + 1);
-
     const expirationDate = new Date();
-    expirationDate.setDate(expirationDate.getDate() + 365); // Expira em 1 ano
+    expirationDate.setFullYear(expirationDate.getFullYear() + 1); // TTL de 1 ano
 
     const newPkg: Omit<PackageItem, 'id'> = {
       houseNumber: Number(data.houseNumber),
@@ -55,13 +53,10 @@ export class PackagesService {
       receivedAt: Date.now(),
       receivedById: operator.id,
       receivedByName: operator.name,
-      expireAt: Timestamp.fromDate(expirationDate) // <-- Campo lido pelo TTL
+      expireAt: Timestamp.fromDate(expirationDate)
     };
 
-    const docRef = await addDoc(packagesRef, {
-      ...newPkg,
-      expireAt: Timestamp.fromDate(oneYearFromNow)
-    });
+    const docRef = await addDoc(packagesRef, newPkg);
 
     return {
       id: docRef.id,
@@ -69,11 +64,24 @@ export class PackagesService {
     };
   }
 
+  getSharedPendingByHouse$(houseNumber: number | string): Observable<PackageItem[]> {
+    const houseNum = Number(houseNumber);
+    if (!this.housePendingStreams.has(houseNum)) {
+      const stream$ = this.getPendingPackagesByHouse$(houseNum).pipe(
+        shareReplay({ bufferSize: 1, refCount: true })
+      );
+      this.housePendingStreams.set(houseNum, stream$);
+    }
+    return this.housePendingStreams.get(houseNum)!;
+  }
+
   // Lista em tempo real para a Portaria (apenas pendentes)
   getPendingPackages$(): Observable<PackageItem[]> {
     return new Observable<PackageItem[]>((observer) => {
-      const packagesRef = collection(this.db, 'packages');
-      const q = query(packagesRef, where('status', '==', 'aguardando'));
+      const q = query(
+        collection(this.db, 'packages'),
+        where('status', '==', 'aguardando')
+      );
 
       const unsubscribe = onSnapshot(
         q,
@@ -83,35 +91,7 @@ export class PackagesService {
               id: docSnap.id,
               ...docSnap.data()
             } as unknown as PackageItem))
-            .sort((a, b) => b.receivedAt - a.receivedAt);
-
-          this.ngZone.run(() => observer.next(items));
-        },
-        (error) => this.ngZone.run(() => observer.error(error))
-      );
-
-      return () => unsubscribe();
-    });
-  }
-
-  // Lista em tempo real para o Morador (30 mais recentes da casa)
-  getPackagesByHouse$(houseNumber: number): Observable<PackageItem[]> {
-    return new Observable<PackageItem[]>((observer) => {
-      const packagesRef = collection(this.db, 'packages');
-      const q = query(
-        packagesRef,
-        where('houseNumber', '==', Number(houseNumber)),
-        orderBy('receivedAt', 'desc'),
-        limit(30)
-      );
-
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
-          const items = snapshot.docs.map((docSnap) => ({
-            id: docSnap.id,
-            ...docSnap.data()
-          } as unknown as PackageItem));
+            .sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0));
 
           this.ngZone.run(() => observer.next(items));
         },
@@ -137,8 +117,8 @@ export class PackagesService {
       status: 'entregue',
       pickedUpAt: Date.now(),
       pickedUpByName: pickedUpByName.trim(),
-      releasedById: operator['id'],
-      releasedByName: operator['name'],
+      releasedById: operator.id,
+      releasedByName: operator.name,
       validationMethod: 'pin'
     });
     return true;
@@ -156,104 +136,106 @@ export class PackagesService {
       pickedUpAt: Date.now(),
       pickedUpByName: pickedUpByName.trim(),
       pickedUpByDoc: pickedUpByDoc.trim(),
-      releasedById: operator['id'],
-      releasedByName: operator['name'],
+      releasedById: operator.id,
+      releasedByName: operator.name,
       validationMethod: 'manual'
     });
   }
 
-  // 1. Apenas encomendas aguardando retirada (tempo real, sem limite)
-getPendingPackagesByHouse$(houseNumber: number | string): Observable<PackageItem[]> {
-  return new Observable((observer) => {
-    const houseNum = Number(houseNumber);
-    const q = query(
-      collection(this.db, 'packages'),
-      where('houseNumber', '==', houseNum),
-      where('status', '==', 'aguardando')
-    );
+  // 1. Morador: encomendas aguardando retirada da casa
+  getPendingPackagesByHouse$(houseNumber: number | string): Observable<PackageItem[]> {
+    return new Observable((observer) => {
+      const houseNum = Number(houseNumber);
+      const q = query(
+        collection(this.db, 'packages'),
+        where('houseNumber', '==', houseNum),
+        where('status', '==', 'aguardando')
+      );
 
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as PackageItem[];
-        list.sort((a: any, b: any) => (b.receivedAt || 0) - (a.receivedAt || 0));
-        this.ngZone.run(() => observer.next(list));
-      },
-      (err) => {
-        console.error('Erro ao buscar encomendas pendentes:', err);
-        this.ngZone.run(() => observer.next([]));
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as PackageItem[];
+          list.sort((a: any, b: any) => (b.receivedAt || 0) - (a.receivedAt || 0));
+          this.ngZone.run(() => observer.next(list));
+        },
+        (err) => {
+          console.error('Erro ao buscar encomendas pendentes:', err);
+          this.ngZone.run(() => observer.next([]));
+        }
+      );
+
+      return () => unsub();
+    });
+  }
+
+  // 2. Morador: últimas 15 encomendas já retiradas da casa
+  getDeliveredPackagesByHouse$(
+    houseNumber: number | string,
+    maxLimit = 15
+  ): Observable<PackageItem[]> {
+    return new Observable((observer) => {
+      const houseNum = Number(houseNumber);
+      const q = query(
+        collection(this.db, 'packages'),
+        where('houseNumber', '==', houseNum),
+        where('status', '==', 'entregue'),
+        orderBy('pickedUpAt', 'desc'),
+        limit(maxLimit)
+      );
+
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as PackageItem[];
+          this.ngZone.run(() => observer.next(list));
+        },
+        (err) => {
+          console.error('Erro ao buscar histórico da casa (verifique o índice composto):', err);
+          this.ngZone.run(() => observer.next([]));
+        }
+      );
+
+      return () => unsub();
+    });
+  }
+
+  // 3. Gestão/Portaria: histórico geral filtrado por período
+  getDeliveredHistory$(
+    startMs?: number,
+    endMs?: number,
+    maxLimit = 100
+  ): Observable<PackageItem[]> {
+    return new Observable<PackageItem[]>((observer) => {
+      const constraints: any[] = [where('status', '==', 'entregue')];
+
+      if (startMs !== undefined) {
+        constraints.push(where('pickedUpAt', '>=', startMs));
       }
-    );
-
-    return () => unsub();
-  });
-}
-
-getDeliveredPackagesByHouse$(
-  houseNumber: number | string,
-  maxLimit = 15
-): Observable<PackageItem[]> {
-  return new Observable((observer) => {
-    const houseNum = Number(houseNumber);
-    const q = query(
-      collection(this.db, 'packages'),
-      where('houseNumber', '==', houseNum),
-      where('status', '==', 'entregue'),
-      orderBy('pickedUpAt', 'desc'),
-      limit(maxLimit)
-    );
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })) as PackageItem[];
-        this.ngZone.run(() => observer.next(list));
-      },
-      (err) => {
-        console.error('Erro ao buscar histórico de encomendas (verifique o índice no link acima):', err);
-        this.ngZone.run(() => observer.next([]));
+      if (endMs !== undefined) {
+        constraints.push(where('pickedUpAt', '<=', endMs));
       }
-    );
 
-    return () => unsub();
-  });
-}
+      constraints.push(orderBy('pickedUpAt', 'desc'), limit(maxLimit));
 
-getDeliveredHistory$(
-  startMs?: number,
-  endMs?: number,
-  maxLimit = 100
-): Observable<PackageItem[]> {
-  return new Observable<PackageItem[]>((observer) => {
-    const constraints: any[] = [where('status', '==', 'entregue')];
+      const q = query(collection(this.db, 'packages'), ...constraints);
 
-    if (startMs !== undefined) {
-      constraints.push(where('pickedUpAt', '>=', startMs));
-    }
-    if (endMs !== undefined) {
-      constraints.push(where('pickedUpAt', '<=', endMs));
-    }
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...d.data()
+          })) as PackageItem[];
+          this.ngZone.run(() => observer.next(list));
+        },
+        (err) => {
+          console.error('Erro ao buscar histórico de encomendas:', err);
+          this.ngZone.run(() => observer.error(err));
+        }
+      );
 
-    constraints.push(orderBy('pickedUpAt', 'desc'), limit(maxLimit));
-
-    const q = query(collection(this.db, 'packages'), ...constraints);
-
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...d.data()
-        })) as PackageItem[];
-        observer.next(list);
-      },
-      (err) => {
-        console.error('Erro ao buscar histórico de encomendas:', err);
-        observer.error(err);
-      }
-    );
-
-    return () => unsub();
-  });
-}
+      return () => unsub();
+    });
+  }
 }

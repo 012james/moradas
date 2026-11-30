@@ -1,8 +1,8 @@
 import { Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Router, RouterModule } from '@angular/router';
-import { of } from 'rxjs';
-import { map, switchMap } from 'rxjs/operators';
+import { combineLatest, of } from 'rxjs';
+import { distinctUntilChanged, map, switchMap } from 'rxjs/operators';
 import { AuthService } from '../../services/auth/auth.service';
 import { PackagesService } from '../../services/packages/packages.service';
 import { HasRoleDirective } from '../../shared/directives/has-role.directive';
@@ -55,15 +55,25 @@ async savePhone(userId: string): Promise<void> {
 }
 
   houseStats$ = this.user$.pipe(
-    switchMap((user) =>
-      user?.status === 'approved' && user.houseNumber
-        ? this.packagesService.getPackagesByHouse$(user.houseNumber)
-        : of([])
+    distinctUntilChanged(
+      (prev, curr) =>
+        prev?.houseNumber === curr?.houseNumber && prev?.status === curr?.status
     ),
-    map((pkgs) => ({
-      pending: pkgs.filter((p) => p.status === 'aguardando').length,
-      delivered: pkgs.filter((p) => p.status === 'entregue').length
-    }))
+    switchMap((user) => {
+      if (user?.status !== 'approved' || !user.houseNumber) {
+        return of({ pending: 0, delivered: 0 });
+      }
+
+      return combineLatest([
+        this.packagesService.getSharedPendingByHouse$(user.houseNumber),
+        this.packagesService.getDeliveredPackagesByHouse$(user.houseNumber, 15)
+      ]).pipe(
+        map(([pendingList, deliveredList]) => ({
+          pending: pendingList.length,
+          delivered: deliveredList.length
+        }))
+      );
+    })
   );
 
   getInitials(name?: string): string {
