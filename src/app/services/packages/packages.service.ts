@@ -25,6 +25,7 @@ export class PackagesService {
   private ngZone = inject(NgZone);
   private db = getFirestore(this.app);
   private housePendingStreams = new Map<number, Observable<PackageItem[]>>();
+  private sharedPendingPortaria$?: Observable<PackageItem[]>;
 
   private generatePin(): string {
     return Math.floor(1000 + Math.random() * 9000).toString();
@@ -77,29 +78,73 @@ export class PackagesService {
 
   // Lista em tempo real para a Portaria (apenas pendentes)
   getPendingPackages$(): Observable<PackageItem[]> {
-    return new Observable<PackageItem[]>((observer) => {
-      const q = query(
-        collection(this.db, 'packages'),
-        where('status', '==', 'aguardando')
-      );
+    if (!this.sharedPendingPortaria$) {
+      this.sharedPendingPortaria$ = new Observable<PackageItem[]>((observer) => {
+        const q = query(
+          collection(this.db, 'packages'),
+          where('status', '==', 'aguardando')
+        );
 
-      const unsubscribe = onSnapshot(
-        q,
-        (snapshot) => {
-          const items = snapshot.docs
-            .map((docSnap) => ({
-              id: docSnap.id,
-              ...docSnap.data()
-            } as unknown as PackageItem))
-            .sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0));
+        let unsub: (() => void) | null = null;
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-          this.ngZone.run(() => observer.next(items));
-        },
-        (error) => this.ngZone.run(() => observer.error(error))
-      );
+        const startListener = () => {
+          if (unsub) return;
+          unsub = onSnapshot(
+            q,
+            (snapshot) => {
+              const items = snapshot.docs
+                .map((docSnap) => ({
+                  id: docSnap.id,
+                  ...docSnap.data()
+                } as unknown as PackageItem))
+                .sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0));
 
-      return () => unsubscribe();
-    });
+              this.ngZone.run(() => observer.next(items));
+            },
+            (error) => this.ngZone.run(() => observer.error(error))
+          );
+        };
+
+        const handleVisibilityChange = () => {
+          if (document.hidden) {
+            // Aguarda 20 min antes de derrubar o listener em bloqueios longos
+            idleTimer = setTimeout(() => {
+              if (unsub) {
+                unsub();
+                unsub = null;
+              }
+            }, 20 * 60 * 1000);
+          } else {
+            // Tablet desbloqueado: cancela o timer e religa se tiver sido pausado
+            if (idleTimer) {
+              clearTimeout(idleTimer);
+              idleTimer = null;
+            }
+            startListener();
+          }
+        };
+
+        startListener();
+
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', handleVisibilityChange);
+        }
+
+        return () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+          }
+          if (unsub) {
+            unsub();
+            unsub = null;
+          }
+        };
+      }).pipe(shareReplay({ bufferSize: 1, refCount: false }));
+    }
+
+    return this.sharedPendingPortaria$;
   }
 
   async confirmPickupWithPin(
