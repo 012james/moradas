@@ -46,3 +46,7 @@ Thumbs.db
 *-debug.log
 .runtimeconfig.json
 serviceAccountKey.json
+
+src/environments/environment.ts
+src/environments/environment.*.ts
+!src/environments/environment.example.ts
