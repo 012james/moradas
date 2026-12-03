@@ -245,3 +245,11 @@
     font-size: 0.85rem;
   }
 }
+
+.date-filter {
+  display: flex;
+  flex-direction: row;
+  margin-top: 0.75rem;
+  align-items: center;
+  gap: 0.5rem;
+}

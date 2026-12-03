@@ -55,13 +55,11 @@
       />
     </div>
 
-    <input
-      type="date"
-      class="date-picker"
-      [ngModel]="customDate"
-      (ngModelChange)="onCustomDateChange($event)"
-      title="Filtrar por data específica"
-    />
+    <div class="date-filter">
+      <span translate="no">Data:</span>
+      <input type="date" class="date-picker" [ngModel]="customDate" (ngModelChange)="onCustomDateChange($event)"
+        title="Filtrar por data específica" />
+    </div>
   </div>
 
   <div class="results-meta" *ngIf="!isLoading">
